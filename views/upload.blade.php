@@ -27,7 +27,9 @@ OFFSET=$((OFFSET + CHUNK_SIZE))
 done
 
 # ponytail: no per-chunk retry; add append_v2 offset-recovery retry if uploads prove flaky
-curl -s --location --request POST 'https://content.dropboxapi.com/2/files/upload_session/finish' \
+FINISH=$(curl -s --location --request POST 'https://content.dropboxapi.com/2/files/upload_session/finish' \
 --header "Authorization: Bearer $TOKEN" \
 --header 'Dropbox-API-Arg: {"cursor":{"session_id":"'"$SESSION_ID"'","offset":'"$SIZE"'},"commit":{"path":"'"$DEST"'","mode":"add"}}' \
---header 'Content-Type: application/octet-stream'
+--header 'Content-Type: application/octet-stream')
+case "$FINISH" in *'"error"'*) echo "$FINISH"; exit 1;; esac
+echo "$FINISH"

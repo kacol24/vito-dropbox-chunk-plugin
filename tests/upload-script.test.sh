@@ -46,6 +46,11 @@ case "$args" in
     echo "append $apiarg bytes=$bytes" >> "$CURL_LOG"
     ;;
   *upload_session/finish*)
+    if [ -n "${FAIL_FINISH:-}" ]; then
+      echo "finish-error $apiarg" >> "$CURL_LOG"
+      printf '{"error_summary":"invalid_commit_info/","error":{".tag":"invalid_commit_info"}}'
+      exit 0
+    fi
     echo "finish $apiarg" >> "$CURL_LOG"
     printf '{"name":"backup.zip","path_lower":"/backups/backup.zip","size":10485760}'
     ;;
@@ -81,5 +86,17 @@ case "$OUT2" in
   *) echo "FAIL: error output not surfaced: $OUT2"; exit 1;;
 esac
 if grep -qF 'finish' "$CURL_LOG"; then echo "FAIL: finish must not run after append error"; exit 1; fi
+
+# --- Error path: a failed finish aborts with the error JSON ---
+: > "$CURL_LOG"
+set +e
+OUT3=$(PATH="$WORK/bin:$PATH" FAIL_FINISH=1 VITO_DROPBOX_CHUNK_SIZE=4194304 bash "$WORK/upload.sh")
+RC=$?
+set -e
+if [ "$RC" -eq 0 ]; then echo "FAIL: script should exit non-zero on finish error"; exit 1; fi
+case "$OUT3" in
+  *invalid_commit_info*) ;;
+  *) echo "FAIL: finish error output not surfaced: $OUT3"; exit 1;;
+esac
 
 echo "PASS"
