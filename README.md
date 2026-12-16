@@ -51,6 +51,10 @@ path prefix described in the notes below.
   them in Dropbox by hand.
 - Retention does not clean up files orphaned by a rename or by upgrading, so
   they pile up in Dropbox until removed by hand.
+- Restoring a database backup onto another server works: the path prefix
+  follows the server the backup was made on, not the restore target. Two
+  same-named backups made in the same second on different servers can resolve
+  to the wrong one.
 - Two backups on one server with the same folder name that run in the same
   second can still collide. The Daily, Weekly and Monthly presets all fire at
   `00:00`, so give such backups a Custom cron interval with a different minute

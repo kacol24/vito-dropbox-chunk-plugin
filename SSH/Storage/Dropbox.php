@@ -4,6 +4,8 @@ namespace App\Vito\Plugins\Kacol24\VitoDropboxChunkPlugin\SSH\Storage;
 
 use App\Exceptions\SSHCommandError;
 use App\Exceptions\SSHError;
+use App\Models\BackupFile;
+use App\Models\Server;
 use App\SSH\Storage\Dropbox as BaseDropbox;
 use App\StorageProviders\Dropbox as DropboxProvider;
 use Illuminate\Support\Facades\Log;
@@ -25,6 +27,12 @@ use RuntimeException;
  *   cron, since Vito's Daily/Weekly/Monthly presets all fire at `00:00`.
  * - No fallback to the old unprefixed paths (owner's decision); files uploaded
  *   before this change can no longer be restored or deleted by Vito.
+ * - download() takes the prefix from the backup's own server, because database
+ *   restore passes the target server's SSH. The lookup is by file name plus
+ *   storage; it prefers the match whose backup server is the SSH server, else
+ *   the newest, so two same-named backups in one second on different servers
+ *   can still resolve to the wrong server when restoring onto a third one (same
+ *   limit as core's naming); with no match it falls back to the SSH server.
  * - upload(), download() and delete() must stay in step: core recomputes the
  *   same path for restore and retention delete, so all three apply the prefix.
  */
@@ -61,7 +69,7 @@ class Dropbox extends BaseDropbox
 
     public function download(string $src, string $dest): void
     {
-        parent::download($this->remotePath($src), $dest);
+        parent::download($this->remotePath($src, $this->backupServer($src)), $dest);
     }
 
     public function delete(string $src): void
@@ -69,10 +77,27 @@ class Dropbox extends BaseDropbox
         parent::delete($this->remotePath($src));
     }
 
-    private function remotePath(string $path): string
+    private function backupServer(string $src): Server
     {
-        $slug = Str::slug($this->server->name);
-        $prefix = ($slug === '' ? 'server' : $slug).'-'.$this->server->id;
+        $name = preg_replace('/\.(tar|sql)\.gz$/', '', basename($src));
+
+        $files = BackupFile::query()
+            ->where('name', $name)
+            ->whereHas('backup', fn ($q) => $q->where('storage_id', $this->storageProvider->id))
+            ->with('backup.server')
+            ->latest('id')
+            ->get();
+
+        $file = $files->first(fn ($f) => $f->backup->server_id === $this->server->id) ?? $files->first();
+
+        return $file?->backup->server ?? $this->server;
+    }
+
+    private function remotePath(string $path, ?Server $server = null): string
+    {
+        $server ??= $this->server;
+        $slug = Str::slug($server->name);
+        $prefix = ($slug === '' ? 'server' : $slug).'-'.$server->id;
 
         return '/'.$prefix.'/'.ltrim($path, '/');
     }

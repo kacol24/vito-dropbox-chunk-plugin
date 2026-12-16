@@ -65,6 +65,14 @@ Fix: put the server name in front of every path this plugin sends to Dropbox.
   Vito's presets Daily/Weekly/Monthly all fire at `00:00`.
 - No fallback: files uploaded before this change sit at the old paths, and Vito can no
   longer restore or delete them. Kevin chose this.
+- `download()` takes the prefix from the backup's own server, not from the SSH server:
+  core 4.3.0 database restore may restore onto a different server and then downloads over
+  the target server's SSH. The backup's server is looked up from the `BackupFile` by file
+  name plus storage (newest match), falling back to the SSH server when nothing matches.
+  `upload()` and `delete()` use the SSH server, because core uses the backup's server for
+  them. File restores always use the backup's server. Limit: two same-named backups made
+  in the same second on different servers can resolve to the wrong one.
+  Added 2026-12-17 after finding that database restore can target another server.
 
 ## Design
 
@@ -73,12 +81,16 @@ prefixed path (`'/'.$slug.'-'.$id.'/'.ltrim($path, '/')`), and apply it to `$des
 and to the remote path in `download()` and `delete()`. The class docblock records the
 decisions above. `download()` and `delete()` are inherited from core's Dropbox class today;
 override them and call the parent with the prefixed remote path (the builder confirms the
-parent's signatures against Vito 4.3.0).
+parent's signatures against Vito 4.3.0). `download()` derives the prefix from the backup's
+server, found by looking up the `BackupFile` by file name plus storage (newest match), and
+falls back to the SSH server when nothing matches.
 
 ## Tests
 
 - `upload()`: the rendered script contains the prefixed `DEST`.
 - `download()` and `delete()`: the same prefix reaches the rendered script or API call.
+- Restore onto another server: `download()` uses the backup server's prefix, not the SSH
+  server's. No matching backup falls back to the SSH server's prefix.
 - Slug fallback when the server name slugs to an empty string.
 - Same name, different id gives different prefixes.
 - Update the existing assertions that expect an unprefixed `DEST='/backups/backup.zip'`.
