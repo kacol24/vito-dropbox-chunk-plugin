@@ -7,8 +7,27 @@ use App\Exceptions\SSHError;
 use App\SSH\Storage\Dropbox as BaseDropbox;
 use App\StorageProviders\Dropbox as DropboxProvider;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use RuntimeException;
 
+/**
+ * Prefixes every Dropbox path with `<server-name-slug>-<server-id>`, so backups
+ * from different servers no longer share a Dropbox folder.
+ *
+ * Decisions:
+ * - The prefix is the slug of the server name plus the server id: readable
+ *   Dropbox folders, and the id means two servers with the same name never
+ *   collide. An empty slug falls back to `server-<id>`.
+ * - Renaming a server changes the slug part and orphans its earlier files;
+ *   accepted.
+ * - Same-server collisions are not handled: the same folder name in the same
+ *   run second still conflicts. Workaround: stagger schedules with a Custom
+ *   cron, since Vito's Daily/Weekly/Monthly presets all fire at `00:00`.
+ * - No fallback to the old unprefixed paths (owner's decision); files uploaded
+ *   before this change can no longer be restored or deleted by Vito.
+ * - upload(), download() and delete() must stay in step: core recomputes the
+ *   same path for restore and retention delete, so all three apply the prefix.
+ */
 class Dropbox extends BaseDropbox
 {
     /**
@@ -22,7 +41,7 @@ class Dropbox extends BaseDropbox
         $upload = $this->server->ssh()->exec(
             view('dropbox-chunk::upload', [
                 'src' => $src,
-                'dest' => $dest,
+                'dest' => $this->remotePath($dest),
                 'token' => $this->token(),
             ]),
             'upload-to-dropbox'
@@ -38,6 +57,24 @@ class Dropbox extends BaseDropbox
         return [
             'size' => $data['size'] ?? null,
         ];
+    }
+
+    public function download(string $src, string $dest): void
+    {
+        parent::download($this->remotePath($src), $dest);
+    }
+
+    public function delete(string $src): void
+    {
+        parent::delete($this->remotePath($src));
+    }
+
+    private function remotePath(string $path): string
+    {
+        $slug = Str::slug($this->server->name);
+        $prefix = ($slug === '' ? 'server' : $slug).'-'.$this->server->id;
+
+        return '/'.$prefix.'/'.ltrim($path, '/');
     }
 
     // Parent's accessToken() is private, so replicate it here.
