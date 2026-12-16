@@ -160,3 +160,79 @@ it('gives servers whose names slug the same different prefixes', function () {
     $storage->upload('/tmp/backup.tar.gz', '/app/x.tar.gz');
     SSH::assertExecutedContains('DEST=\'/web-01-'.($firstId + 1).'/app/x.tar.gz\'');
 });
+
+// Assumptions (no Vito checkout to verify): Server and StorageProvider
+// factories work with these overrides; Backup/BackupFile columns are as below.
+function dropboxChunkBackupFor(\App\Models\Server $owner, \App\Models\StorageProvider $storage, string $name): void
+{
+    $backup = \App\Models\Backup::forceCreate([
+        'type' => 'file',
+        'server_id' => $owner->id,
+        'storage_id' => $storage->id,
+        'database_id' => null,
+        'path' => '/home/vito/app',
+        'interval' => '0 0 * * *',
+        'keep_backups' => 7,
+        'status' => 'running',
+    ]);
+
+    \App\Models\BackupFile::forceCreate([
+        'backup_id' => $backup->id,
+        'name' => $name,
+        'size' => 1,
+        'status' => 'created',
+    ]);
+}
+
+it('downloads from the backup server prefix when restoring onto another server', function () {
+    Http::fake(['*oauth2/token' => Http::response(['access_token' => 'fresh-access', 'expires_in' => 14400])]);
+    SSH::fake('{"name":"x","size":1}');
+
+    $serverA = $this->server;
+    $serverA->update(['name' => 'Web A']);
+    $serverB = \App\Models\Server::factory()->create([
+        'name' => 'Web B',
+        'project_id' => $serverA->project_id,
+    ]);
+    $storageProvider = \App\Models\StorageProvider::factory()->dropbox()->create();
+    dropboxChunkBackupFor($serverA, $storageProvider, 'app-20261213000007');
+
+    // Restore onto server B: core passes B's SSH, the path must stay under A.
+    $storageProvider->provider()->ssh($serverB)
+        ->download('/app/app-20261213000007.tar.gz', '/home/vito/x.tar.gz');
+
+    SSH::assertExecutedContains('/web-a-'.$serverA->id.'/app/app-20261213000007.tar.gz');
+});
+
+it('prefers the SSH server own backup when two servers have a same-named file', function () {
+    Http::fake(['*oauth2/token' => Http::response(['access_token' => 'fresh-access', 'expires_in' => 14400])]);
+    SSH::fake('{"name":"x","size":1}');
+
+    $serverA = $this->server;
+    $serverA->update(['name' => 'Web A']);
+    $serverB = \App\Models\Server::factory()->create([
+        'name' => 'Web B',
+        'project_id' => $serverA->project_id,
+    ]);
+    $storageProvider = \App\Models\StorageProvider::factory()->dropbox()->create();
+    dropboxChunkBackupFor($serverA, $storageProvider, 'app-20261213000007');
+    dropboxChunkBackupFor($serverB, $storageProvider, 'app-20261213000007'); // newest id
+
+    SSH::fake('{"name":"x","size":1}');
+    $storageProvider->provider()->ssh($serverA)
+        ->download('/app/app-20261213000007.tar.gz', '/home/vito/x.tar.gz');
+    SSH::assertExecutedContains('/web-a-'.$serverA->id.'/app/app-20261213000007.tar.gz');
+
+    SSH::fake('{"name":"x","size":1}'); // fresh fake: B's assertion must come from B's call only
+    $storageProvider->provider()->ssh($serverB)
+        ->download('/app/app-20261213000007.tar.gz', '/home/vito/y.tar.gz');
+    SSH::assertExecutedContains('/web-b-'.$serverB->id.'/app/app-20261213000007.tar.gz');
+});
+
+it('falls back to the SSH server prefix when no backup file matches', function () {
+    $storage = dropboxChunkPrefixedStorage('Web Server 01');
+
+    $storage->download('/app/app-20990101000000.tar.gz', '/home/vito/x.tar.gz');
+
+    SSH::assertExecutedContains('/web-server-01-'.$this->server->id.'/app/app-20990101000000.tar.gz');
+});
